@@ -219,11 +219,25 @@ function renderPackage(){
  $('courseList').innerHTML=l.entries.length?l.entries.slice().reverse().map(r=>`<div class="list-row"><div><b>${r.includedInBaseline?'已含在校准基准内':r.units?'第 '+r.ordinal+(r.units>1?'–'+r.lastOrdinal:'')+' 次':'不扣课'}</b><small>训练 ${esc(r.date)} · ${esc(r.category||'未标注')}</small><small>记录于 ${esc(recordTime(r).label)}${recordTime(r).different?' · 日期不同':''}</small></div><span>${r.units} 课时</span></div>`).join(''):'<p class="muted">本期尚未扣课。可直接打卡，或在历史清单中逐条归入本期。</p>';
  const history=checks.filter(x=>x.package_id===p.id&&!x.is_calibration);$('reconcileHistory').innerHTML=history.map(c=>{const r=M.reconcile(p,records,links(),c,checks);return `<div class="list-row"><div><b>${esc(c.as_of)}</b><small>健身房 ${c.gym_used} / 本站 ${r.own} · ${r.matched?'一致':'差额 '+r.difference}</small></div><span>${esc(c.note||'')}</span></div>`}).join('')||'<p class="muted">暂无核对记录</p>';
 }
-let trainingFoldSignature=null;
+let trainingFoldSignature=null, trainingDay=null, backfillDate='';
+function refreshTrainingDay(){
+ const day=today(),changed=day!==trainingDay;
+ trainingDay=day;
+ $('todayLabel').textContent=day;
+ const field=$('trainingDate');
+ field.max=day;
+ field.value=backfillDate||day;
+ $('submitCheckin').textContent=backfillDate&&backfillDate<day?'补记 '+backfillDate:'确认打卡';
+ return changed;
+}
+function resumeTraining(){
+ if(!refreshTrainingDay())return;
+ renderTrainingFold();renderPrediction();renderAnalysis();
+}
 function renderTrainingFold(){
- const rows=records.filter(r=>r.date===today());
- const signature=rows.map(r=>r.id).sort((a,b)=>a-b).join(',');
- if(trainingFoldSignature!==signature){$('trainingEntry').open=rows.length===0;trainingFoldSignature=signature;}
+ const rows=records.filter(r=>r.date===trainingDay);
+ const signature=trainingDay+':'+rows.map(r=>r.id).sort((a,b)=>a-b).join(',');
+ if(trainingFoldSignature!==signature){$('trainingEntry').open=rows.length===0||!!backfillDate;trainingFoldSignature=signature;}
  $('trainingSummary').textContent=rows.length?'今日已打卡 ✓':'今日打卡';
  $('trainingSummaryHint').textContent=rows.length?[...new Set(rows.map(r=>r.category||'未标注'))].slice(0,2).join(' / ')+(new Set(rows.map(r=>r.category||'未标注')).size>2?'等':'')+' · 补记':'选训练部位';
 }
@@ -259,6 +273,7 @@ function selectPackage(id){$('importPreview').innerHTML='';$('importConfirm').hi
 function chooseCategory(cat){selectedCat=cat;document.querySelectorAll('[data-category]').forEach(b=>{const on=b.dataset.category===cat;b.classList.toggle('selected',on);b.setAttribute('aria-pressed',String(on))})}
 async function mutate(fn){if(busy)return;busy=true;document.querySelectorAll('[data-write]').forEach(b=>b.disabled=true);try{await fn()}catch(e){message(e.message,true)}finally{busy=false;document.querySelectorAll('[data-write]').forEach(b=>b.disabled=false);$('submitCheckin').disabled=!loaded}}
 async function checkin(){
+ resumeTraining();
  if(!loaded||!selectedCat){message('请先选择今天训练的部位',true);return}
  const date=$('trainingDate').value||today();if(!M.isoDate(date)||date>today()){message('请选择今天或过去的日期',true);return}
  const p=current(),charge=$('charge').checked&&p;
@@ -271,8 +286,8 @@ async function checkin(){
   const result=await api('checkins','POST','',row);
   if(!result?.length)throw Error('服务器未返回新记录，请刷新确认后再操作');
   const newRow=result[0];records=[newRow,...records].sort((a,b)=>b.date.localeCompare(a.date)||String(b.created_at||'').localeCompare(String(a.created_at||'')));
-  render();const num=charge?M.ledger(p,records,links(),checks).entries.find(x=>x.id===newRow.id)?.ordinal:null;
-  message(charge?(num===null?`训练已补记；该日期已含在校准基准内，不重复增加课时。`:`打卡成功：${p.name} 第 ${num} 次，剩余 ${M.ledger(p,records,links(),checks).remaining} 次。`):'训练已记录，本次不扣课。');$('trainingDate').value=today();
+  backfillDate='';refreshTrainingDay();render();const num=charge?M.ledger(p,records,links(),checks).entries.find(x=>x.id===newRow.id)?.ordinal:null;
+  message(charge?(num===null?`训练已补记；该日期已含在校准基准内，不重复增加课时。`:`打卡成功：${p.name} 第 ${num} 次，剩余 ${M.ledger(p,records,links(),checks).remaining} 次。`):'训练已记录，本次不扣课。');
  });
 }
 function weekNumber(date){const d=new Date(date+'T12:00:00');d.setHours(0,0,0,0);d.setDate(d.getDate()+3-(d.getDay()+6)%7);const w=new Date(d.getFullYear(),0,4);return 1+Math.round(((d-w)/86400000-3+(w.getDay()+6)%7)/7)}
@@ -327,6 +342,6 @@ async function commitImport(){
 }
 function exportData(){const blob=new Blob([JSON.stringify({exported_at:new Date().toISOString(),records,packages,reconciliations:checks},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='健身记录-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function toggleTheme(){const next=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=next;localSet('theme',next)}
-function init(){document.documentElement.dataset.theme=localGet('theme')||'light';$('todayLabel').textContent=today();$('trainingDate').value=today();$('trainingDate').max=today();$('packageStart').value=today();$('reconcileDate').value=today();$('reconcileDate').max=today();$('importEnd').value=today();$('importEnd').max=today();$('categories').innerHTML=CATS.map(c=>`<button type="button" data-category="${esc(c)}" aria-pressed="false" onclick="chooseCategory(this.dataset.category)">${esc(c)}</button>`).join('');$('packageSelect').addEventListener('change',e=>selectPackage(e.target.value));$('historyFilter').addEventListener('change',()=>{recordLimit=20;renderHistory()});$('calibrationForm').addEventListener('submit',calibrationSave);$('packageForm').addEventListener('submit',createPackage);$('reconcileForm').addEventListener('submit',reconcileSave);loadAll()}
+function init(){document.documentElement.dataset.theme=localGet('theme')||'light';refreshTrainingDay();$('trainingDate').addEventListener('change',e=>{const value=e.target.value;backfillDate=value&&value!==trainingDay?value:'';resumeTraining()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resumeTraining()});window.addEventListener('pageshow',resumeTraining);window.addEventListener('focus',resumeTraining);$('packageStart').value=today();$('reconcileDate').value=today();$('reconcileDate').max=today();$('importEnd').value=today();$('importEnd').max=today();$('categories').innerHTML=CATS.map(c=>`<button type="button" data-category="${esc(c)}" aria-pressed="false" onclick="chooseCategory(this.dataset.category)">${esc(c)}</button>`).join('');$('packageSelect').addEventListener('change',e=>selectPackage(e.target.value));$('historyFilter').addEventListener('change',()=>{recordLimit=20;renderHistory()});$('calibrationForm').addEventListener('submit',calibrationSave);$('packageForm').addEventListener('submit',createPackage);$('reconcileForm').addEventListener('submit',reconcileSave);loadAll()}
 init();
 </script></body></html>
